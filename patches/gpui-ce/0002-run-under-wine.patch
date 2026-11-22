@@ -1,0 +1,157 @@
+From 692b854b39512c5d7775d0f0840621cc019a2faa Mon Sep 17 00:00:00 2001
+From: Nummernanzeige <nummernanzeige@localhost>
+Date: Mon, 30 Nov 2026 12:37:57 +0100
+Subject: [PATCH] Run under Wine on the Windows backend
+
+Three things kept the Windows backend from opening a window under Wine:
+
+- Direct Manipulation (precision touchpad scrolling) is not implemented
+  there, and failing to set it up failed window creation. It is now
+  optional: the window opens without it, and touchpads scroll through
+  plain wheel messages.
+- Wine's DirectComposition is a stub. It is now disabled automatically
+  when Wine is detected (its ntdll exports `wine_get_version`), as with
+  GPUI_DISABLE_DIRECT_COMPOSITION=1. Windows itself is unaffected.
+- The jump list used `u_strlen` from icuuc.dll, which Wine (and Windows
+  10 before 1703) lacks, so the executable did not even load. The
+  length is now found directly.
+---
+ crates/gpui_windows/src/destination_list.rs |  8 +++++---
+ crates/gpui_windows/src/events.rs           | 20 +++++++++++++-------
+ crates/gpui_windows/src/platform.rs         | 16 +++++++++++++++-
+ crates/gpui_windows/src/window.rs           | 10 ++++++++--
+ 4 files changed, 41 insertions(+), 13 deletions(-)
+
+diff --git a/crates/gpui_windows/src/destination_list.rs b/crates/gpui_windows/src/destination_list.rs
+index d6967c0..abc69f5 100644
+--- a/crates/gpui_windows/src/destination_list.rs
++++ b/crates/gpui_windows/src/destination_list.rs
+@@ -5,7 +5,6 @@ use smallvec::SmallVec;
+ use windows::{
+     Win32::{
+         Foundation::PROPERTYKEY,
+-        Globalization::u_strlen,
+         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, StructuredStorage::PROPVARIANT},
+         UI::{
+             Controls::INFOTIPSIZE,
+@@ -100,8 +99,11 @@ fn create_destination_list() -> anyhow::Result<(ICustomDestinationList, Vec<Smal
+             // see https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishelllinkw-getdescription
+             let mut buffer = [0u16; INFOTIPSIZE as usize];
+             unsafe { shell_link.GetDescription(&mut buffer)? };
+-            let len = unsafe { u_strlen(buffer.as_ptr()) };
+-            String::from_utf16_lossy(&buffer[..len as usize])
++            // Up to the terminating zero. (`u_strlen` would do the same, but
++            // costs an import of icuuc.dll, which Windows 10 before 1703 and
++            // Wine lack.)
++            let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
++            String::from_utf16_lossy(&buffer[..len])
+         };
+         let args = description.split('\n').map(PathBuf::from).collect();
+ 
+diff --git a/crates/gpui_windows/src/events.rs b/crates/gpui_windows/src/events.rs
+index b21c6ce..0e25d12 100644
+--- a/crates/gpui_windows/src/events.rs
++++ b/crates/gpui_windows/src/events.rs
+@@ -891,9 +891,9 @@ impl WindowsWindowInner {
+         self.state.scale_factor.set(new_scale_factor);
+         self.state.border_offset.update(handle).log_err();
+ 
+-        self.state
+-            .direct_manipulation
+-            .set_scale_factor(new_scale_factor);
++        if let Some(direct_manipulation) = &self.state.direct_manipulation {
++            direct_manipulation.set_scale_factor(new_scale_factor);
++        }
+ 
+         if is_maximized {
+             // Get the monitor and its work area at the new DPI
+@@ -1295,7 +1295,9 @@ impl WindowsWindowInner {
+     }
+ 
+     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
+-        self.state.direct_manipulation.on_pointer_hit_test(wparam);
++        if let Some(direct_manipulation) = &self.state.direct_manipulation {
++            direct_manipulation.on_pointer_hit_test(wparam);
++        }
+         None
+     }
+ 
+@@ -1316,9 +1318,13 @@ impl WindowsWindowInner {
+             return Some(0);
+         };
+         let mut request_frame = self.state.callbacks.request_frame.take()?;
+-        self.state.direct_manipulation.update();
+-
+-        let events = self.state.direct_manipulation.drain_events();
++        let events = match &self.state.direct_manipulation {
++            Some(direct_manipulation) => {
++                direct_manipulation.update();
++                direct_manipulation.drain_events()
++            }
++            None => Vec::new(),
++        };
+         if !events.is_empty() {
+             if let Some(mut func) = self.state.callbacks.input.take() {
+                 for event in events {
+diff --git a/crates/gpui_windows/src/platform.rs b/crates/gpui_windows/src/platform.rs
+index 9e99524..589097f 100644
+--- a/crates/gpui_windows/src/platform.rs
++++ b/crates/gpui_windows/src/platform.rs
+@@ -172,7 +172,8 @@ impl WindowsPlatform {
+         let handle = result?;
+ 
+         let disable_direct_composition = std::env::var(DISABLE_DIRECT_COMPOSITION)
+-            .is_ok_and(|value| value == "true" || value == "1");
++            .is_ok_and(|value| value == "true" || value == "1")
++            || running_under_wine();
+         let background_executor = BackgroundExecutor::new(dispatcher.clone());
+         let foreground_executor = ForegroundExecutor::new(dispatcher);
+ 
+@@ -1596,3 +1597,16 @@ mod tests {
+         assert_eq!(read_from_clipboard(), Some(item));
+     }
+ }
++
++/// Whether this process runs under Wine, whose DirectComposition is only a
++/// stub. Wine's `ntdll` exports `wine_get_version`; Windows' does not.
++fn running_under_wine() -> bool {
++    let Ok(ntdll) = (unsafe { GetModuleHandleW(windows::core::w!("ntdll.dll")) }) else {
++        return false;
++    };
++    let wine = unsafe { GetProcAddress(ntdll, windows::core::s!("wine_get_version")) }.is_some();
++    if wine {
++        log::info!("Running under Wine: Direct Composition is disabled.");
++    }
++    wine
++}
+diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
+index 2dc2ebf..b642502 100644
+--- a/crates/gpui_windows/src/window.rs
++++ b/crates/gpui_windows/src/window.rs
+@@ -59,7 +59,9 @@ pub struct WindowsWindowState {
+     pub last_reported_modifiers: Cell<Option<Modifiers>>,
+     pub last_reported_capslock: Cell<Option<Capslock>>,
+     pub hovered: Cell<bool>,
+-    pub direct_manipulation: DirectManipulationHandler,
++    /// `None` where Direct Manipulation is unavailable (e.g. under Wine);
++    /// precision touchpads then scroll through plain wheel messages.
++    pub direct_manipulation: Option<DirectManipulationHandler>,
+ 
+     pub renderer: RefCell<DirectXRenderer>,
+     /// Set when the next `draw_window` call must be treated as a forced
+@@ -151,7 +153,11 @@ impl WindowsWindowState {
+         let initial_placement = None;
+ 
+         let direct_manipulation = DirectManipulationHandler::new(hwnd, scale_factor)
+-            .context("initializing Direct Manipulation")?;
++            .context("initializing Direct Manipulation")
++            .inspect_err(|error| {
++                log::warn!("{error:#}; continuing without smooth touchpad scrolling")
++            })
++            .ok();
+ 
+         Ok(Self {
+             origin: Cell::new(origin),
+-- 
+2.54.0 (Apple Git-157)
+

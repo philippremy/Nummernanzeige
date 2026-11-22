@@ -1,0 +1,7 @@
+/target
+/tools/min-build/target
+/.tools
+*.exe
+*.dll
+
+!neu-kompilieren.exe

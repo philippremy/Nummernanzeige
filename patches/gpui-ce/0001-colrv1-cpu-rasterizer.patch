@@ -1,0 +1,654 @@
+From 5a45bdbcd172814495c06974e16e56fdbe38204f Mon Sep 17 00:00:00 2001
+From: Nummernanzeige <nummernanzeige@localhost>
+Date: Mon, 30 Nov 2026 12:31:51 +0100
+Subject: [PATCH] Paint COLRv1 glyphs on the CPU where the rasterizer cannot
+
+DirectWrite as used by the Windows backend (and swash on Linux) only
+draws COLRv0 layers. COLRv1 fonts, such as Nabla, fell back to their
+monochrome outline there.
+
+`gpui::rasterize_colr_v1` walks the paint graph with skrifa and paints
+it with tiny-skia (re-exported by resvg): solid fills, linear, radial
+and sweep gradients, glyph and box clips, transforms and composite
+layers. Parley routes COLRv1 glyphs to it whenever the platform
+rasterizer reports no native COLRv1 support. No new dependencies.
+---
+ crates/gpui/src/text_system/colr_v1.rs   | 543 +++++++++++++++++++++++
+ crates/gpui/src/text_system/mod.rs       |   2 +
+ crates/gpui_ce_parley/src/text_system.rs |  25 +-
+ 3 files changed, 569 insertions(+), 1 deletion(-)
+ create mode 100644 crates/gpui/src/text_system/colr_v1.rs
+
+diff --git a/crates/gpui/src/text_system/colr_v1.rs b/crates/gpui/src/text_system/colr_v1.rs
+new file mode 100644
+index 0000000..ab9aaaf
+--- /dev/null
++++ b/crates/gpui/src/text_system/colr_v1.rs
+@@ -0,0 +1,543 @@
++//! CPU rasterization of COLRv1 color glyphs.
++//!
++//! Platform rasterizers which cannot draw COLRv1 paint graphs (DirectWrite as
++//! used by the Windows backend, swash on Linux) would otherwise fall back to the
++//! monochrome outline. This module walks the paint graph with skrifa and paints
++//! it with tiny-skia instead: solid fills, linear, radial and sweep gradients,
++//! glyph and box clips, transforms and composite layers.
++
++use crate::{
++    Bounds, DevicePixels, RasterColorEffect, RasterFace, RasterizedGlyph, RasterizedGlyphFormat,
++    RenderGlyphParams, Result, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, point, size,
++};
++use anyhow::{Context as _, anyhow, ensure};
++use std::collections::HashMap;
++use resvg::tiny_skia as sk;
++use skrifa::{
++    FontRef, GlyphId as SkrifaGlyphId, MetadataProvider as _,
++    color::{Brush, ColorGlyphFormat, ColorPainter, ColorStop, CompositeMode, Extend, Transform},
++    instance::{LocationRef, Size},
++    outline::{DrawSettings, OutlinePen},
++    raw::{TableProvider as _, types::BoundingBox},
++};
++
++/// The largest raster edge this path will allocate, in device pixels.
++const MAX_RASTER_EDGE: i32 = 4096;
++
++/// Rasterizes a COLRv1 glyph on the CPU into straight-alpha BGRA pixels.
++///
++/// Placement and subpixel handling follow the other glyph rasterizers: the
++/// bounds are relative to the glyph's baseline origin in device pixels, with
++/// the y axis pointing down.
++pub fn rasterize_colr_v1(
++    face: &RasterFace<'_>,
++    params: &RenderGlyphParams,
++) -> Result<RasterizedGlyph> {
++    ensure!(
++        params.scale_factor.is_finite() && params.scale_factor > 0.0,
++        "invalid raster scale factor"
++    );
++
++    let font = FontRef::from_index(face.data(), face.face_index)
++        .context("cannot read the selected face for COLRv1 rasterization")?;
++    let location = LocationRef::new(face.normalized_coords);
++    let glyph = font
++        .color_glyphs()
++        .get_with_format(SkrifaGlyphId::new(params.glyph_id.0), ColorGlyphFormat::ColrV1)
++        .context("glyph has no COLRv1 paint graph")?;
++
++    let units_per_em = f32::from(font.head().context("font has no head table")?.units_per_em());
++    let pixels_per_em = f32::from(params.font_size) * params.scale_factor;
++    ensure!(
++        pixels_per_em.is_finite() && pixels_per_em > 0.0 && units_per_em > 0.0,
++        "invalid glyph size"
++    );
++    let scale = pixels_per_em / units_per_em;
++
++    // Font units (y up) to device pixels relative to the baseline origin (y down).
++    let to_device = sk::Transform::from_row(
++        scale,
++        0.0,
++        0.0,
++        -scale,
++        f32::from(params.subpixel_variant.x) / f32::from(SUBPIXEL_VARIANTS_X),
++        f32::from(params.subpixel_variant.y) / f32::from(SUBPIXEL_VARIANTS_Y),
++    );
++
++    let mut outlines = Outlines::new(&font, location);
++
++    let mut measure = BoundsPainter {
++        outlines: &mut outlines,
++        transforms: vec![to_device],
++        clips: Vec::new(),
++        bounds: None,
++    };
++    glyph
++        .paint(location, &mut measure)
++        .map_err(|error| anyhow!("cannot measure COLRv1 glyph: {error}"))?;
++
++    let format = RasterizedGlyphFormat::BgraColor;
++    let Some(ink) = measure.bounds else {
++        return Ok(RasterizedGlyph::empty(format));
++    };
++
++    let left = ink.left().floor() as i32;
++    let top = ink.top().floor() as i32;
++    let right = ink.right().ceil() as i32;
++    let bottom = ink.bottom().ceil() as i32;
++    let (width, height) = (right - left, bottom - top);
++    if width <= 0 || height <= 0 {
++        return Ok(RasterizedGlyph::empty(format));
++    }
++    ensure!(
++        width <= MAX_RASTER_EDGE && height <= MAX_RASTER_EDGE,
++        "COLRv1 glyph raster of {width}x{height} pixels is too large"
++    );
++
++    let root = sk::Pixmap::new(width as u32, height as u32).context("cannot allocate pixmap")?;
++    let mut paint = RasterPainter {
++        outlines: &mut outlines,
++        palette: Palette::new(&font, params),
++        transforms: vec![to_device.post_translate(-left as f32, -top as f32)],
++        clips: Vec::new(),
++        layers: vec![root],
++        layer_modes: Vec::new(),
++    };
++    glyph
++        .paint(location, &mut paint)
++        .map_err(|error| anyhow!("cannot paint COLRv1 glyph: {error}"))?;
++
++    let root = paint.layers.swap_remove(0);
++    let mut pixels = root.take_demultiplied();
++    for pixel in pixels.chunks_exact_mut(4) {
++        pixel.swap(0, 2);
++    }
++
++    let bounds = Bounds {
++        origin: point(DevicePixels(left), DevicePixels(top)),
++        size: size(DevicePixels(width), DevicePixels(height)),
++    };
++    Ok(RasterizedGlyph {
++        bounds,
++        size: bounds.size,
++        format,
++        pixels,
++    })
++}
++
++/// Glyph outlines in font units, converted to tiny-skia paths once per glyph.
++struct Outlines<'a> {
++    glyphs: skrifa::outline::OutlineGlyphCollection<'a>,
++    location: LocationRef<'a>,
++    cache: HashMap<u32, Option<sk::Path>>,
++}
++
++impl<'a> Outlines<'a> {
++    fn new(font: &FontRef<'a>, location: LocationRef<'a>) -> Self {
++        Self {
++            glyphs: font.outline_glyphs(),
++            location,
++            cache: HashMap::default(),
++        }
++    }
++
++    fn get(&mut self, glyph_id: SkrifaGlyphId) -> Option<&sk::Path> {
++        let (glyphs, location) = (&self.glyphs, self.location);
++        self.cache
++            .entry(glyph_id.to_u32())
++            .or_insert_with(|| {
++                let outline = glyphs.get(glyph_id)?;
++                let mut pen = PathPen(sk::PathBuilder::new());
++                outline
++                    .draw(DrawSettings::unhinted(Size::unscaled(), location), &mut pen)
++                    .ok()?;
++                pen.0.finish()
++            })
++            .as_ref()
++    }
++}
++
++struct PathPen(sk::PathBuilder);
++
++impl OutlinePen for PathPen {
++    fn move_to(&mut self, x: f32, y: f32) {
++        self.0.move_to(x, y);
++    }
++
++    fn line_to(&mut self, x: f32, y: f32) {
++        self.0.line_to(x, y);
++    }
++
++    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
++        self.0.quad_to(cx0, cy0, x, y);
++    }
++
++    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
++        self.0.cubic_to(cx0, cy0, cx1, cy1, x, y);
++    }
++
++    fn close(&mut self) {
++        self.0.close();
++    }
++}
++
++fn to_sk(transform: Transform) -> sk::Transform {
++    sk::Transform::from_row(
++        transform.xx,
++        transform.yx,
++        transform.xy,
++        transform.yy,
++        transform.dx,
++        transform.dy,
++    )
++}
++
++fn box_path(clip_box: BoundingBox<f32>) -> Option<sk::Path> {
++    sk::Rect::from_ltrb(clip_box.x_min, clip_box.y_min, clip_box.x_max, clip_box.y_max)
++        .map(sk::PathBuilder::from_rect)
++}
++
++fn union(a: Option<sk::Rect>, b: sk::Rect) -> Option<sk::Rect> {
++    match a {
++        None => Some(b),
++        Some(a) => sk::Rect::from_ltrb(
++            a.left().min(b.left()),
++            a.top().min(b.top()),
++            a.right().max(b.right()),
++            a.bottom().max(b.bottom()),
++        ),
++    }
++}
++
++/// First pass: finds the device-space area the glyph paints into. A fill
++/// covers its innermost clip, so the bounds are the union of filled clips.
++struct BoundsPainter<'o, 'a> {
++    outlines: &'o mut Outlines<'a>,
++    transforms: Vec<sk::Transform>,
++    /// Device-space bounds of each clip, intersected with the enclosing ones.
++    /// `None` marks a clip that covers nothing.
++    clips: Vec<Option<sk::Rect>>,
++    bounds: Option<sk::Rect>,
++}
++
++impl BoundsPainter<'_, '_> {
++    fn transform(&self) -> sk::Transform {
++        *self.transforms.last().expect("transform stack is never empty")
++    }
++
++    fn push_clip_path(&mut self, path: Option<sk::Path>) {
++        let rect = path
++            .and_then(|path| path.transform(self.transform()))
++            .and_then(|path| path.compute_tight_bounds());
++        let clip = match (self.clips.last(), rect) {
++            (Some(None), _) | (_, None) => None,
++            (Some(Some(outer)), Some(rect)) => outer.intersect(&rect),
++            (None, Some(rect)) => Some(rect),
++        };
++        self.clips.push(clip);
++    }
++}
++
++impl ColorPainter for BoundsPainter<'_, '_> {
++    fn push_transform(&mut self, transform: Transform) {
++        let combined = self.transform().pre_concat(to_sk(transform));
++        self.transforms.push(combined);
++    }
++
++    fn pop_transform(&mut self) {
++        if self.transforms.len() > 1 {
++            self.transforms.pop();
++        }
++    }
++
++    fn push_clip_glyph(&mut self, glyph_id: SkrifaGlyphId) {
++        let path = self.outlines.get(glyph_id).cloned();
++        self.push_clip_path(path);
++    }
++
++    fn push_clip_box(&mut self, clip_box: BoundingBox<f32>) {
++        self.push_clip_path(box_path(clip_box));
++    }
++
++    fn pop_clip(&mut self) {
++        self.clips.pop();
++    }
++
++    fn fill(&mut self, _brush: Brush<'_>) {
++        // An unclipped fill would cover the whole canvas; COLRv1 glyphs always
++        // clip their fills, so such a fill contributes no measurable area.
++        if let Some(Some(clip)) = self.clips.last() {
++            self.bounds = union(self.bounds, *clip);
++        }
++    }
++
++    fn push_layer(&mut self, _composite_mode: CompositeMode) {}
++}
++
++/// The CPAL colors in use, plus the text color for palette index 0xFFFF.
++struct Palette {
++    colors: Vec<sk::Color>,
++    foreground: sk::Color,
++}
++
++impl Palette {
++    fn new(font: &FontRef<'_>, params: &RenderGlyphParams) -> Self {
++        let colors = font
++            .color_palettes()
++            .get(0)
++            .map(|palette| {
++                palette
++                    .colors()
++                    .iter()
++                    .map(|c| sk::Color::from_rgba8(c.red, c.green, c.blue, c.alpha))
++                    .collect()
++            })
++            .unwrap_or_default();
++
++        let foreground = match params.raster_style.color_effect {
++            RasterColorEffect::Preblend(color) => {
++                sk::Color::from_rgba8(color.red, color.green, color.blue, color.alpha)
++            }
++            RasterColorEffect::Independent | RasterColorEffect::Dilation(_) => sk::Color::BLACK,
++        };
++
++        Self { colors, foreground }
++    }
++
++    fn color(&self, palette_index: u16, alpha: f32) -> sk::Color {
++        let mut color = if palette_index == u16::MAX {
++            self.foreground
++        } else {
++            self.colors
++                .get(usize::from(palette_index))
++                .copied()
++                .unwrap_or(sk::Color::TRANSPARENT)
++        };
++        color.apply_opacity(alpha.clamp(0.0, 1.0));
++        color
++    }
++
++    fn stops(&self, stops: &[ColorStop]) -> Vec<sk::GradientStop> {
++        stops
++            .iter()
++            .map(|stop| sk::GradientStop::new(stop.offset, self.color(stop.palette_index, stop.alpha)))
++            .collect()
++    }
++}
++
++fn spread(extend: Extend) -> sk::SpreadMode {
++    match extend {
++        Extend::Repeat => sk::SpreadMode::Repeat,
++        Extend::Reflect => sk::SpreadMode::Reflect,
++        Extend::Pad | Extend::Unknown => sk::SpreadMode::Pad,
++    }
++}
++
++fn blend_mode(mode: CompositeMode) -> sk::BlendMode {
++    use sk::BlendMode as B;
++    match mode {
++        CompositeMode::Clear => B::Clear,
++        CompositeMode::Src => B::Source,
++        CompositeMode::Dest => B::Destination,
++        CompositeMode::SrcOver => B::SourceOver,
++        CompositeMode::DestOver => B::DestinationOver,
++        CompositeMode::SrcIn => B::SourceIn,
++        CompositeMode::DestIn => B::DestinationIn,
++        CompositeMode::SrcOut => B::SourceOut,
++        CompositeMode::DestOut => B::DestinationOut,
++        CompositeMode::SrcAtop => B::SourceAtop,
++        CompositeMode::DestAtop => B::DestinationAtop,
++        CompositeMode::Xor => B::Xor,
++        CompositeMode::Plus => B::Plus,
++        CompositeMode::Screen => B::Screen,
++        CompositeMode::Overlay => B::Overlay,
++        CompositeMode::Darken => B::Darken,
++        CompositeMode::Lighten => B::Lighten,
++        CompositeMode::ColorDodge => B::ColorDodge,
++        CompositeMode::ColorBurn => B::ColorBurn,
++        CompositeMode::HardLight => B::HardLight,
++        CompositeMode::SoftLight => B::SoftLight,
++        CompositeMode::Difference => B::Difference,
++        CompositeMode::Exclusion => B::Exclusion,
++        CompositeMode::Multiply => B::Multiply,
++        CompositeMode::HslHue => B::Hue,
++        CompositeMode::HslSaturation => B::Saturation,
++        CompositeMode::HslColor => B::Color,
++        CompositeMode::HslLuminosity => B::Luminosity,
++        CompositeMode::Unknown => B::SourceOver,
++    }
++}
++
++/// Second pass: paints into a pixmap stack, one pixmap per open layer.
++struct RasterPainter<'o, 'a> {
++    outlines: &'o mut Outlines<'a>,
++    palette: Palette,
++    transforms: Vec<sk::Transform>,
++    /// Coverage of each clip, intersected with the enclosing ones.
++    clips: Vec<sk::Mask>,
++    layers: Vec<sk::Pixmap>,
++    layer_modes: Vec<CompositeMode>,
++}
++
++impl RasterPainter<'_, '_> {
++    fn transform(&self) -> sk::Transform {
++        *self.transforms.last().expect("transform stack is never empty")
++    }
++
++    fn target(&mut self) -> &mut sk::Pixmap {
++        self.layers.last_mut().expect("root layer is never popped")
++    }
++
++    fn push_clip_path(&mut self, path: Option<sk::Path>) {
++        let (width, height) = (self.layers[0].width(), self.layers[0].height());
++        let mut mask = match self.clips.last() {
++            Some(outer) => outer.clone(),
++            None => {
++                let mut full = sk::Mask::new(width, height).expect("pixmap size is non-zero");
++                full.data_mut().fill(u8::MAX);
++                full
++            }
++        };
++        match path {
++            Some(path) => {
++                mask.intersect_path(&path, sk::FillRule::Winding, true, self.transform())
++            }
++            None => mask.data_mut().fill(0),
++        }
++        self.clips.push(mask);
++    }
++
++    fn shader(&self, brush: Brush<'_>) -> Option<sk::Shader<'static>> {
++        let transform = self.transform();
++        let single = |stops: &[ColorStop]| match stops {
++            [stop] => Some(sk::Shader::SolidColor(
++                self.palette.color(stop.palette_index, stop.alpha),
++            )),
++            _ => None,
++        };
++        match brush {
++            Brush::Solid {
++                palette_index,
++                alpha,
++            } => Some(sk::Shader::SolidColor(self.palette.color(palette_index, alpha))),
++            Brush::LinearGradient {
++                p0,
++                p1,
++                color_stops,
++                extend,
++            } => single(color_stops).or_else(|| {
++                sk::LinearGradient::new(
++                    sk::Point::from_xy(p0.x, p0.y),
++                    sk::Point::from_xy(p1.x, p1.y),
++                    self.palette.stops(color_stops),
++                    spread(extend),
++                    transform,
++                )
++            }),
++            Brush::RadialGradient {
++                c0,
++                r0,
++                c1,
++                r1,
++                color_stops,
++                extend,
++            } => single(color_stops).or_else(|| {
++                // Stop normalization can produce negative radii; tiny-skia
++                // rejects those, so they are clamped to the centre point.
++                sk::RadialGradient::new(
++                    sk::Point::from_xy(c0.x, c0.y),
++                    r0.max(0.0),
++                    sk::Point::from_xy(c1.x, c1.y),
++                    r1.max(0.0),
++                    self.palette.stops(color_stops),
++                    spread(extend),
++                    transform,
++                )
++            }),
++            Brush::SweepGradient {
++                c0,
++                start_angle,
++                end_angle,
++                color_stops,
++                extend,
++            } => single(color_stops).or_else(|| {
++                sk::SweepGradient::new(
++                    sk::Point::from_xy(c0.x, c0.y),
++                    start_angle,
++                    end_angle,
++                    self.palette.stops(color_stops),
++                    spread(extend),
++                    transform,
++                )
++            }),
++        }
++    }
++}
++
++impl ColorPainter for RasterPainter<'_, '_> {
++    fn push_transform(&mut self, transform: Transform) {
++        let combined = self.transform().pre_concat(to_sk(transform));
++        self.transforms.push(combined);
++    }
++
++    fn pop_transform(&mut self) {
++        if self.transforms.len() > 1 {
++            self.transforms.pop();
++        }
++    }
++
++    fn push_clip_glyph(&mut self, glyph_id: SkrifaGlyphId) {
++        let path = self.outlines.get(glyph_id).cloned();
++        self.push_clip_path(path);
++    }
++
++    fn push_clip_box(&mut self, clip_box: BoundingBox<f32>) {
++        self.push_clip_path(box_path(clip_box));
++    }
++
++    fn pop_clip(&mut self) {
++        self.clips.pop();
++    }
++
++    fn fill(&mut self, brush: Brush<'_>) {
++        let Some(shader) = self.shader(brush) else {
++            return;
++        };
++        let paint = sk::Paint {
++            shader,
++            anti_alias: true,
++            ..Default::default()
++        };
++        let target = self.layers.last_mut().expect("root layer is never popped");
++        let area = sk::Rect::from_xywh(0.0, 0.0, target.width() as f32, target.height() as f32)
++            .expect("pixmap size is non-zero");
++        target.fill_rect(area, &paint, sk::Transform::identity(), self.clips.last());
++    }
++
++    fn push_layer(&mut self, composite_mode: CompositeMode) {
++        let (width, height) = (self.layers[0].width(), self.layers[0].height());
++        self.layers
++            .push(sk::Pixmap::new(width, height).expect("pixmap size is non-zero"));
++        self.layer_modes.push(composite_mode);
++    }
++
++    fn pop_layer(&mut self) {
++        if self.layers.len() < 2 {
++            return;
++        }
++        let layer = self.layers.pop().expect("checked above");
++        let mode = self.layer_modes.pop().unwrap_or(CompositeMode::SrcOver);
++        let paint = sk::PixmapPaint {
++            blend_mode: blend_mode(mode),
++            ..Default::default()
++        };
++        self.target().draw_pixmap(
++            0,
++            0,
++            layer.as_ref(),
++            &paint,
++            sk::Transform::identity(),
++            None,
++        );
++    }
++}
+diff --git a/crates/gpui/src/text_system/mod.rs b/crates/gpui/src/text_system/mod.rs
+index 0d4b7dc..7ebf82f 100644
+--- a/crates/gpui/src/text_system/mod.rs
++++ b/crates/gpui/src/text_system/mod.rs
+@@ -1,3 +1,4 @@
++mod colr_v1;
+ mod font;
+ mod font_fallbacks;
+ mod font_features;
+@@ -25,6 +26,7 @@ pub use font_style::*;
+ pub use font_weight::*;
+ pub use font_width::*;
+ pub use glyph::*;
++pub use colr_v1::rasterize_colr_v1;
+ pub use glyph_rasterizer::*;
+ pub use inline::*;
+ pub use line::*;
+diff --git a/crates/gpui_ce_parley/src/text_system.rs b/crates/gpui_ce_parley/src/text_system.rs
+index 5142b57..7d9e1ea 100644
+--- a/crates/gpui_ce_parley/src/text_system.rs
++++ b/crates/gpui_ce_parley/src/text_system.rs
+@@ -1456,6 +1456,9 @@ pub struct ParleyTextSystem {
+     raster_styles: Mutex<RasterStyleCache>,
+     foreground_dependencies: Mutex<HashMap<(FontId, GlyphId), gpui::ForegroundDependency>>,
+     color_glyph_formats: Vec<ColorGlyphKind>,
++    /// Whether COLRv1 glyphs are painted on the CPU because the platform
++    /// rasterizer cannot draw them.
++    cpu_colr_v1: bool,
+     recommended_rendering_mode: TextRenderingMode,
+     automatic_optical_sizing: bool,
+     parley: Mutex<ParleyState>,
+@@ -1470,6 +1473,9 @@ impl ParleyTextSystem {
+     pub fn new(rasterizer: impl GlyphRasterizer + 'static) -> Self {
+         let parley = ParleyState::new();
+ 
++        // COLRv1 is always available: rasterizers without native support get
++        // the CPU painter in `gpui::rasterize_colr_v1`.
++        let cpu_colr_v1 = !rasterizer.supports_color_glyph(ColorGlyphKind::ColrV1);
+         let color_glyph_formats = [
+             ColorGlyphKind::ColrV0,
+             ColorGlyphKind::ColrV1,
+@@ -1478,7 +1484,7 @@ impl ParleyTextSystem {
+             ColorGlyphKind::Svg,
+         ]
+         .into_iter()
+-        .filter(|kind| rasterizer.supports_color_glyph(*kind))
++        .filter(|kind| *kind == ColorGlyphKind::ColrV1 || rasterizer.supports_color_glyph(*kind))
+         .collect();
+ 
+         let recommended_rendering_mode = rasterizer.recommended_mode();
+@@ -1490,6 +1496,7 @@ impl ParleyTextSystem {
+             raster_styles: Mutex::default(),
+             foreground_dependencies: Mutex::default(),
+             color_glyph_formats,
++            cpu_colr_v1,
+             recommended_rendering_mode,
+             automatic_optical_sizing: false,
+             parley: Mutex::new(parley),
+@@ -2436,6 +2443,22 @@ impl PlatformTextSystem for ParleyTextSystem {
+         let data_identity = font.data_identity();
+         let face_index = font.index;
+         let variations = font.variations.clone();
++        if self.cpu_colr_v1
++            && params.raster_style.mode == gpui::GlyphRenderMode::Color
++            && font
++                .color_glyphs()?
++                .available_kinds(params.glyph_id)
++                .find(|kind| self.color_glyph_formats.contains(kind))
++                == Some(ColorGlyphKind::ColrV1)
++        {
++            return gpui::rasterize_colr_v1(&font.raster_face(params.font_id), params)
++                .with_context(|| {
++                    format!(
++                        "COLRv1 rasterization failed for FontId {:?}, data identity {data_identity}, face index {face_index}, variations {variations:?}",
++                        params.font_id
++                    )
++                });
++        }
+         self.rasterizer
+             .lock()
+             .rasterize(font.raster_face(params.font_id), params)
+-- 
+2.54.0 (Apple Git-157)
+
