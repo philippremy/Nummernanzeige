@@ -4,11 +4,13 @@ version = "0.0.1"
 edition = "2024"
 
 [dependencies]
-async-channel = { version = "2.5.0", features = [] }
-gpui = { git = "https://github.com/gpui-ce/gpui-ce", package = "gpui-ce", features = [] }
-gpui_platform = { git = "https://github.com/gpui-ce/gpui-ce", package = "gpui_ce_platform", features = [] }
+# gpui-ce is pinned: patches/gpui-ce must fit this revision exactly.
+gpui = { git = "https://github.com/gpui-ce/gpui-ce", rev = "cae4b47a00f8f4bdc6b511665c09355d515ddeb1", package = "gpui-ce", features = [] }
+gpui_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "cae4b47a00f8f4bdc6b511665c09355d515ddeb1", package = "gpui_ce_platform", features = [] }
+gpui_ce_elements = { git = "https://github.com/gpui-ce/gpui-ce", rev = "cae4b47a00f8f4bdc6b511665c09355d515ddeb1" }
+# For the color wheel picture handed to GPUI (same version as GPUI uses).
+image = { version = "0.25", default-features = false }
 palette = { version = "0.7.7", features = [] }
-pastey = { version = "0.2.3", features = [] }
 
 [profile.release]
 strip = true

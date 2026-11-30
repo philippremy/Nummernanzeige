@@ -3,5 +3,6 @@
 /.tools
 *.exe
 *.dll
+nummernanzeige-einstellungen.txt
 
 !neu-kompilieren.exe

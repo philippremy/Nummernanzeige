@@ -457,7 +457,7 @@ dependencies = [
  "log",
  "num-rational",
  "num-traits",
- "pastey 0.1.1",
+ "pastey",
  "rayon",
  "thiserror 2.0.21",
  "v_frame",
@@ -1828,7 +1828,7 @@ dependencies = [
 [[package]]
 name = "gpui-ce"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -1903,7 +1903,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_apple"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "anyhow",
  "block",
@@ -1929,7 +1929,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_collections"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "gpui_ce_util",
  "indexmap",
@@ -1939,7 +1939,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_derive_refineable"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1947,9 +1947,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui_ce_elements"
+version = "0.4.0"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+dependencies = [
+ "derive_setters",
+ "gpui-ce",
+ "palette",
+ "smallvec",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "gpui_ce_linux"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -1980,7 +1992,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_macos"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -2032,7 +2044,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_macros"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -2043,7 +2055,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_media"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "anyhow",
  "bindgen",
@@ -2057,7 +2069,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_parley"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "anyhow",
  "fontique",
@@ -2071,7 +2083,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_platform"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "console_error_panic_hook",
  "gpui-ce",
@@ -2085,7 +2097,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_refineable"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "gpui_ce_derive_refineable",
 ]
@@ -2093,7 +2105,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_render"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "anyhow",
  "gpui-ce",
@@ -2109,7 +2121,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_scheduler"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "async-task",
  "backtrace",
@@ -2124,7 +2136,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_shared_string"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "schemars",
  "serde",
@@ -2134,7 +2146,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_sum_tree"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "heapless",
  "log",
@@ -2145,7 +2157,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_util"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "anyhow",
  "log",
@@ -2155,7 +2167,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_web"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2180,7 +2192,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_wgpu"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "anyhow",
  "core-foundation",
@@ -2212,7 +2224,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_windows"
 version = "0.4.0"
-source = "git+https://github.com/gpui-ce/gpui-ce#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=cae4b47a00f8f4bdc6b511665c09355d515ddeb1#cae4b47a00f8f4bdc6b511665c09355d515ddeb1"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -3391,11 +3403,11 @@ dependencies = [
 name = "nummernanzeige"
 version = "0.0.1"
 dependencies = [
- "async-channel",
  "gpui-ce",
+ "gpui_ce_elements",
  "gpui_ce_platform",
+ "image",
  "palette",
- "pastey 0.2.3",
 ]
 
 [[package]]
@@ -3901,12 +3913,6 @@ name = "pastey"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
-
-[[package]]
-name = "pastey"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pathfinder_geometry"
