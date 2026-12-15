@@ -14,6 +14,7 @@ use crate::progress::{BuildBar, ComponentBar, Progress};
 
 mod compile;
 mod error;
+mod memory;
 mod patch;
 mod progress;
 mod unpack;

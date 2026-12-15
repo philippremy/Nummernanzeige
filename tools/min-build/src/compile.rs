@@ -14,6 +14,7 @@ use std::{
 use cargo_metadata::{Message, Metadata, diagnostic::DiagnosticLevel};
 
 use crate::{
+    memory,
     patch::{self, PatchError},
     progress::BuildBar,
 };
@@ -152,8 +153,66 @@ fn build_logged(
     // Step 2: our patches for git dependencies (see `patch.rs`).
     apply_patches(toolchain, project, bar, transcript)?;
 
-    // Step 3: the build itself.
-    let command = toolchain.cargo(project, &[&common[..], &["--message-format=json"]].concat())?;
+    // Step 3: the build itself. Each rustc can take a few GB (the `windows`
+    // crate with its many features, naga, or the final LTO step), so Cargo's
+    // default of one job per CPU core can exhaust memory on a PC with many
+    // cores but little RAM: rustc then aborts (STATUS_STACK_BUFFER_OVERRUN)
+    // and Windows refuses Cargo resources (os error 1453).
+    let jobs = memory::job_limit();
+    transcript.push(format!("Parallele Compiler-Aufrufe: {jobs}"));
+    let (mut status, mut outcome, mut stderr) = compile(toolchain, project, bar, jobs)?;
+    // A crash without a compiler error is most likely still too little
+    // memory. Retry one crate at a time: what was finished is kept, so this
+    // only redoes the crates that crashed.
+    if !status.success() && outcome.errors.is_empty() && jobs > 1 {
+        transcript.extend(stderr.iter().cloned());
+        transcript.extend(outcome.diagnostics.drain(..));
+        transcript.push(
+            "Kompilieren ohne Compiler-Fehler abgebrochen (vermutlich zu wenig \
+             Arbeitsspeicher); neuer Versuch mit einem Compiler-Aufruf gleichzeitig."
+                .to_owned(),
+        );
+        bar.restart();
+        (status, outcome, stderr) = compile(toolchain, project, bar, 1)?;
+    }
+    transcript.extend(stderr.iter().cloned());
+    transcript.extend(outcome.diagnostics);
+    if !status.success() {
+        return Err(BuildError::Compile {
+            errors: outcome.errors,
+            output: tail(&stderr),
+        });
+    }
+    Ok(outcome.executable.unwrap_or_else(|| {
+        project
+            .join("target")
+            .join(TARGET)
+            .join("release")
+            .join("nummernanzeige.exe")
+    }))
+}
+
+/// Runs `cargo build` with at most `jobs` compiler processes at a time.
+fn compile(
+    toolchain: &Toolchain,
+    project: &Path,
+    bar: &BuildBar,
+    jobs: usize,
+) -> Result<(ExitStatus, BuildOutcome, Vec<String>), BuildError> {
+    let jobs = jobs.to_string();
+    let command = toolchain.cargo(
+        project,
+        &[
+            "build",
+            "--release",
+            "--locked",
+            "--target",
+            TARGET,
+            "--message-format=json",
+            "--jobs",
+            &jobs,
+        ],
+    )?;
     let (status, outcome, stderr) = run(command, bar, |stdout| {
         let mut outcome = BuildOutcome::default();
         for message in Message::parse_stream(BufReader::new(stdout)) {
@@ -185,23 +244,8 @@ fn build_logged(
         }
         Ok(outcome)
     })?;
-    transcript.extend(stderr.iter().cloned());
-
     let outcome = outcome.map_err(BuildError::Start)?;
-    transcript.extend(outcome.diagnostics);
-    if !status.success() {
-        return Err(BuildError::Compile {
-            errors: outcome.errors,
-            output: tail(&stderr),
-        });
-    }
-    Ok(outcome.executable.unwrap_or_else(|| {
-        project
-            .join("target")
-            .join(TARGET)
-            .join("release")
-            .join("nummernanzeige.exe")
-    }))
+    Ok((status, outcome, stderr))
 }
 
 /// Applies `patches/` to the git checkouts in Cargo's folder, where needed,

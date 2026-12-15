@@ -365,6 +365,12 @@ impl BuildBar {
         self.bar.inc(1);
     }
 
+    /// Back to no finished steps, for a second attempt at the build (which
+    /// reports every step again, the ones already done included).
+    pub fn restart(&self) {
+        self.bar.set_position(0);
+    }
+
     /// Leaves the line as a full bar with "fertig".
     pub fn finish(&self) {
         self.bar
